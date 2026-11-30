@@ -21,3 +21,6 @@ data/
 # Retired TypeScript build artefacts
 node_modules/
 dist/
+
+# build artefacts
+build/

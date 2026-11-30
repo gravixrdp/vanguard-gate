@@ -168,6 +168,18 @@ async def _reply(
         logger.info("verify reply failed user=%s err=%s", query.from_user.id, exc)
 
 
+def parse_join_request_callback(data: str) -> int | None:
+    """Return the group id from a `vg:jv:<id>` press, or None."""
+    scope, _, rest = data.partition(":")
+    purpose, _, target = rest.partition(":")
+    if scope != "vg" or purpose != "jv":
+        return None
+    try:
+        return int(target)
+    except ValueError:
+        return None
+
+
 async def verify_join_request(
     services: Services, update: Update, data: str
 ) -> None:
@@ -175,12 +187,8 @@ async def verify_join_request(
     query = update.callback_query
     if query is None:
         return
-    parts = data.split(":")
-    if len(parts) < 4:
-        return
-    try:
-        target_chat = int(parts[3])
-    except ValueError:
+    target_chat = parse_join_request_callback(data)
+    if target_chat is None:
         return
 
     result = await services.access.check_gates(target_chat, query.from_user.id)

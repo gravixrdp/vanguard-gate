@@ -66,6 +66,25 @@ async def _tell(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -
     )
 
 
+def parse_setting_callback(data: str) -> str | None:
+    """Return the setting named by a `vg:set:<name>` press, or None."""
+    scope, _, rest = data.partition(":")
+    action, _, target = rest.partition(":")
+    if scope != keyboards.CALLBACK_PREFIX or action != "set" or target not in SETTING_FIELDS:
+        return None
+    return target
+
+
+def parse_gate_callback(data: str) -> int | None:
+    """Return the channel id removed by a `vg:gate:del:<id>` press, or None."""
+    scope, _, rest = data.partition(":")
+    kind, _, rest = rest.partition(":")
+    action, _, target = rest.partition(":")
+    if scope != keyboards.CALLBACK_PREFIX or kind != "gate" or action != "del":
+        return None
+    return int(target) if target.isdigit() else None
+
+
 def parse_channel(reference: str) -> str | None:
     value = reference.strip()
     match = CHANNEL_URL_RE.match(value)
@@ -107,12 +126,12 @@ async def on_settings_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     if not await is_admin(update, context):
         return
 
-    parts = (query.data or "").split(":")
-    if len(parts) == 3 and parts[1] == "set" and parts[2] in SETTING_FIELDS:
+    target = parse_setting_callback(query.data or "")
+    if target is not None:
         current = (await services.repo.chat_settings(chat.id)).__dict__
-        await services.repo.set_setting(chat.id, parts[2], not current[parts[2]])
+        await services.repo.set_setting(chat.id, target, not current[target])
         await services.repo.log_event(
-            chat.id, query.from_user.id, "policy_changed", parts[2]
+            chat.id, query.from_user.id, "policy_changed", target
         )
 
     values = (await services.repo.chat_settings(chat.id)).__dict__
@@ -217,12 +236,8 @@ async def on_gate_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not await is_admin(update, context):
         return
 
-    parts = (query.data or "").split(":")
-    if len(parts) == 4 and parts[1] == "gate" and parts[2] == "del":
-        try:
-            gate_id = int(parts[3])
-        except ValueError:
-            return
+    gate_id = parse_gate_callback(query.data or "")
+    if gate_id is not None:
         await services.repo.remove_gate(chat.id, gate_id)
 
     list_ = await services.repo.list_gates(chat.id)
