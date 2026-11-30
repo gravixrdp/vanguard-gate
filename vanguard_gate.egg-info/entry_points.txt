@@ -1,0 +1,2 @@
+[console_scripts]
+vanguard-gate = app.main:main

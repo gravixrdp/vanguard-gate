@@ -1,11 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local data and secrets
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+
+# Editor and OS noise
+.DS_Store
+.idea/
+.vscode/
+
+# Retired TypeScript build artefacts
 node_modules/
 dist/
-coverage/
-*.log
-.env
-.env.*
-!.env.example
-.DS_Store
-.vscode/
-.idea/
-*.tsbuildinfo

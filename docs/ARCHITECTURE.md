@@ -1,90 +1,52 @@
 # Architecture
 
-## Layers
+## Shape
 
-| Layer | Responsibility | Location |
-| --- | --- | --- |
-| Transport | Long polling or webhook intake, HTTP API for the Mini App | `src/index.ts`, `src/server/http.ts` |
-| Bot surface | Update handlers, flows, card rendering | `src/bot/**` |
-| Domain logic | Pure gate evaluation, anti-fraud rules, settings schema | `src/core/**`, `src/domain/**` |
-| Services | Orchestration with side effects (Telegram calls, persistence) | `src/services/**` |
-| Persistence | Postgres schema, migrations, repositories | `src/db/**` |
-| Cache | Membership cache, rate limits, locks, raid counters | `src/cache/**` |
+One asyncio process, built on `python-telegram-bot` (polling), with SQLite for state. There is
+no web server and no dashboard; everything a member or administrator sees is a Telegram
+message, and everything the bot needs to remember is in `data/gate.db`.
 
-Rules are pure functions; Telegram and the database are injected. That is why the gate engine can be tested without a network or a database.
+```
+Telegram updates
+      │
+      ▼
+app/bot/            handlers: joins, verification, join requests, admin, commands
+      │
+      ├──────────► app/core/       pure rules (gate evaluation, anti-raid) — no I/O
+      │
+      └──────────► app/services/   access (check, deliver, grant) and referrals
+                                    │
+                                    ├──► app/telegram/ephemeral.py   private delivery
+                                    └──► app/repo.py                 SQLite
+```
 
-## Access flow
+## Join flow
 
-**Direct join** (`chat_member` or `new_chat_members`):
-
-1. Upsert chat and load settings.
-2. Reject blocked users, flag too-new accounts.
-3. Record the join, detect a raid burst.
-4. Attribute the invite from `invite_link` (URL, then name).
-5. Mute the member.
-6. Evaluate gates: `getChatMember` per channel (cached), referral counters (cached in the DB, not in Redis).
-7. Deliver an ephemeral card with progress and buttons.
-
-**Verification** (button, `/verify`, sweeper):
-
-1. Rate limit `verify:{chat}:{user}`.
-2. Re-evaluate all signals, invalidating nothing (channel checks are cached for `MEMBER_CACHE_SECONDS`).
-3. On success: mark verified, lift the restriction, emit analytics, confirm ephemerally.
-4. On failure: replace the card in place with updated progress.
-
-**Join request** (`chat_join_request`):
-
-1. Record the request and attribute the invite.
-2. Evaluate gates before the user is in the group.
-3. Appoint decision through `answerChatJoinRequestQuery` when a `query_id` exists, otherwise `approveChatJoinRequest`.
-4. Deliver the card or the confirmation to `user_chat_id`.
-
-**Leave** (`chat_member` to left/kicked):
-
-1. Mark the member left.
-2. Revoke inviter credit. Referrals younger than `referralRetentionHours` become `reverted`, older ones `left`; neither counts toward the gate.
+1. `ChatMemberHandler` sees a member move from `left`/`kicked` to `member`.
+2. The member is recorded, the referral link (if any) is attributed, and the raid guard is
+   given the join. Two guards can stop the normal path: a blocklist entry removes the member,
+   a raid hold changes the card wording.
+3. If the group has gates and `mute_until_verified` is on, the member is restricted.
+4. A private card is delivered: ephemeral `sendMessage` first, direct message second.
+   A card is never posted to the group.
+5. The member joins the channels and taps Verify. `check_gates` asks `get_chat_member` for each
+   gate, `grant` restores permissions, marks the member verified and credits the referrer.
+6. A background sweep runs every ten minutes: it grants access to members whose channels are
+   already satisfied and removes members whose card stayed open past the review window.
 
 ## Data model
 
-| Table | Purpose |
-| --- | --- |
-| `chats` | Communities, `settings` as jsonb |
-| `gate_channels` | Required channels per chat, with invite URL |
-| `members` | Membership state per user and chat |
-| `referrals` | Inviter → invitee attribution with status |
-| `invite_links` | Per-member invite link, addressable by ref and URL |
-| `join_requests` | Pending join decisions |
-| `whitelist`, `blocklist` | Access exceptions |
-| `events` | Funnel stream |
-| `analytics_daily` | Aggregated counters per day |
-| `audit_log` | Administrative actions |
-| `bot_meta` | Schema version and small state |
+`chats` holds one row per group and the policy overrides (NULL means "inherit the default").
+`gates` is the required channel list. `members` is the per-group access state. `invites` and
+`referrals` record attribution, credited once per person. `blocklist`, `events` for the audit
+trail, and `chats.created_at` for volume statistics.
 
-Timestamps are `timestamptz`; daily buckets use UTC. Telegram ids are stored as `bigint` and parsed as numbers (they stay below 2^53).
+## Decisions
 
-## Caching
-
-| Key | TTL | Meaning |
-| --- | --- | --- |
-| `member:{channel}:{user}` | 60s present, 20s absent | Channel membership |
-| `verify:{chat}:{user}` | 5s | Verification cooldown |
-| `raid:{chat}:{window}` | 2 windows | Join burst counter |
-| `raidmode:{chat}` | 15 min | Automatic approvals paused |
-| `sweep:{chat}` | recheck interval | Sweeper lock |
-| `raid-alert:{chat}` | 15 min | Admin alert de-duplication |
-
-Redis is optional. The in-memory adapter implements the same interface, so a single-node deployment works without it; locks then apply to that process only.
-
-## Failure behaviour
-
-- **Ephemeral delivery fails** (older client, member not addressable): falls back to a private message, then reports `failed` without posting to the group. The group never sees a gate card.
-- **Telegram flood wait**: one retry with `retry_after`, then the error propagates to the handler.
-- **Channel check errors** (bot removed from channel): treated as not-a-member; logged; the member sees PENDING rather than being blocked silently.
-- **Database unavailable**: startup fails fast; in-flight updates are rejected by the error boundary and the member can retry.
-
-## Security posture
-
-- `initData` is verified with the documented HMAC scheme, compared in constant time, with a bounded age.
-- Every console mutation re-checks that the caller is an administrator of that chat — the console is not trusted to send a chat id.
-- Webhook intake validates the secret token header when configured.
-- All user-controlled text is HTML-escaped before rendering.
+- SQLite over Postgres: a group gate is low write volume, and one file removes a service to
+  operate. The repository layer keeps the SQL in one module, so a Postgres port is contained.
+- Ephemeral delivery lives in its own module. It is the one part of the Bot API that
+  `python-telegram-bot` does not model, so it talks JSON directly and returns a result object
+  instead of raising.
+- Pure rules in `app/core` take plain dataclasses, which keeps the test suite free of Telegram
+  objects and network calls.

@@ -1,0 +1,32 @@
+[project]
+name = "vanguard-gate"
+version = "1.0.0"
+description = "Telegram access-gate bot: ephemeral access cards, referral gates and anti-raid"
+requires-python = ">=3.11"
+dependencies = [
+  "python-telegram-bot[job-queue]==22.8",
+  "aiosqlite>=0.20",
+  "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[project.scripts]
+vanguard-gate = "app.main:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

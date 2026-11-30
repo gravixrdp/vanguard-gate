@@ -1,0 +1,8 @@
+README.md
+pyproject.toml
+src/vanguard_gate.egg-info/PKG-INFO
+src/vanguard_gate.egg-info/SOURCES.txt
+src/vanguard_gate.egg-info/dependency_links.txt
+src/vanguard_gate.egg-info/entry_points.txt
+src/vanguard_gate.egg-info/requires.txt
+src/vanguard_gate.egg-info/top_level.txt
